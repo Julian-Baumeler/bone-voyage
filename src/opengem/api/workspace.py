@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-DEFAULT_ROOT = Path.home() / ".opengem" / "projects"
+# Override storage location with OPENGEM_DATA_DIR (e.g. a mounted volume on
+# a cloud deployment). Default keeps data under the user's home.
+DEFAULT_ROOT = Path(os.environ.get("OPENGEM_DATA_DIR", str(Path.home() / ".opengem"))) / "projects"
 
 
 @dataclass
@@ -29,6 +33,7 @@ class Workspace:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def create(self, name: str = "Untitled") -> ProjectMeta:
+        self.cleanup_expired()
         pid = uuid.uuid4().hex[:12]
         path = self.root / pid
         path.mkdir(parents=True, exist_ok=True)
@@ -91,6 +96,30 @@ class Workspace:
 
     def delete(self, project_id: str) -> None:
         shutil.rmtree(self.path(project_id), ignore_errors=True)
+
+    def cleanup_expired(self) -> int:
+        """Delete sessions idle longer than OPENGEM_SESSION_TTL_HOURS.
+
+        Disabled by default (0) so local debugging keeps old sessions.
+        Set on shared deployments to bound disk usage. Returns count removed.
+        """
+        ttl_hours = float(os.environ.get("OPENGEM_SESSION_TTL_HOURS", "0") or 0)
+        if ttl_hours <= 0:
+            return 0
+        cutoff = time.time() - ttl_hours * 3600
+        removed = 0
+        for p in self.root.iterdir():
+            if not p.is_dir():
+                continue
+            meta = p / "meta.json"
+            ref = meta if meta.exists() else p
+            try:
+                if ref.stat().st_mtime < cutoff:
+                    shutil.rmtree(p, ignore_errors=True)
+                    removed += 1
+            except OSError:
+                continue
+        return removed
 
     def _save_meta(self, meta: ProjectMeta) -> None:
         path = self.root / meta.id / "meta.json"

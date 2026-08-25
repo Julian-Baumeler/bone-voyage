@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 import shutil
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -24,7 +27,47 @@ logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 ws = Workspace()
-session = Session(ws)
+
+SESSION_COOKIE = "opengem_sid"
+MAX_BROWSER_SESSIONS = 512
+
+
+class SessionRegistry:
+    """Browser token → Session.
+
+    Browsers that loaded the UI from this server carry a session cookie, so
+    concurrent users on a shared deployment (e.g. Railway) get isolated
+    sessions. Clients without the cookie (cross-origin UI on GitHub Pages,
+    curl, scripts) share one default session — same behaviour as the original
+    single-user local engine.
+    """
+
+    def __init__(self, workspace: Workspace) -> None:
+        self.ws = workspace
+        self._lock = threading.Lock()
+        self._sessions: OrderedDict[str, Session] = OrderedDict()
+        self._default = Session(workspace)
+
+    def get(self, token: str | None) -> Session:
+        if not token:
+            return self._default
+        with self._lock:
+            s = self._sessions.get(token)
+            if s is None:
+                s = Session(self.ws)
+                self._sessions[token] = s
+            self._sessions.move_to_end(token)
+            while len(self._sessions) > MAX_BROWSER_SESSIONS:
+                self._sessions.popitem(last=False)
+            return s
+
+
+registry = SessionRegistry(ws)
+
+
+def get_session(request: Request) -> Session:
+    """Resolve the caller's session from the cookie set by the index page."""
+    return registry.get(request.cookies.get(SESSION_COOKIE))
 
 app = FastAPI(
     title="OpenGEM",
@@ -46,7 +89,7 @@ def health() -> dict:
 
 
 @app.get("/api/session")
-def get_session() -> dict:
+def session_info(session: Session = Depends(get_session)) -> dict:
     sid = session.ensure()
     m = ws.get(sid)
     return {
@@ -58,13 +101,16 @@ def get_session() -> dict:
 
 
 @app.post("/api/session/reset")
-def reset_session() -> dict:
+def reset_session(session: Session = Depends(get_session)) -> dict:
     sid = session.reset()
     return {"id": sid, "files": {}, "status": {}}
 
 
 @app.post("/api/session/upload-ct")
-async def upload_ct(file: UploadFile = File(...)) -> dict:
+async def upload_ct(
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+) -> dict:
     """Upload CT into the current session (replaces previous CT)."""
     sid = session.reset()  # fresh session each new CT
     suffix = Path(file.filename or "ct.nrrd").suffix or ".nrrd"
@@ -105,7 +151,7 @@ async def upload_ct(file: UploadFile = File(...)) -> dict:
 
 
 @app.get("/api/session/ct-volume")
-def ct_volume_raw():
+def ct_volume_raw(session: Session = Depends(get_session)):
     sid = session.ensure()
     try:
         ct_path = ws.resolve(sid, "ct")
@@ -140,6 +186,7 @@ async def generate(
     grow_mode: str = Form("local"),
     grow_radius_mm: float = Form(8.0),
     selected_bones: str = Form(""),  # comma-separated ids e.g. "1,3"
+    session: Session = Depends(get_session),
 ):
     """Start generate job (returns immediately). Poll /api/session/jobs/{id} for progress."""
     sid = session.ensure()
@@ -178,7 +225,7 @@ async def generate(
 
 
 @app.get("/api/session/bones")
-def list_bones():
+def list_bones(session: Session = Depends(get_session)):
     sid = session.ensure()
     p = ws.path(sid) / "outputs" / "bones.json"
     if not p.exists():
@@ -196,7 +243,7 @@ def list_bones():
 
 
 @app.get("/api/session/bones/{bone_id}/preview")
-def bone_preview(bone_id: int):
+def bone_preview(bone_id: int, session: Session = Depends(get_session)):
     sid = session.ensure()
     p = ws.path(sid) / "outputs" / "bones" / f"bone_{bone_id}_preview.json"
     if not p.exists():
@@ -205,7 +252,7 @@ def bone_preview(bone_id: int):
 
 
 @app.get("/api/session/bones-labels")
-def bones_labels_volume():
+def bones_labels_volume(session: Session = Depends(get_session)):
     """Labeled bone volume (uint16 ZYX) for 2D color overlay — same IDs as Bone 1..N."""
     sid = session.ensure()
     p = ws.path(sid) / "outputs" / "bones_labeled.nrrd"
@@ -232,6 +279,7 @@ async def redetect_bones(
     bone_hu_min: float = Form(200.0),
     min_voxels: int = Form(1000),
     open_radius: int = Form(1),
+    session: Session = Depends(get_session),
 ):
     sid = session.ensure()
     if "ct" not in ws.get(sid).files:
@@ -261,7 +309,7 @@ def job_status(job_id: str):
 
 
 @app.get("/api/session/preview")
-def session_preview():
+def session_preview(session: Session = Depends(get_session)):
     """Lightweight surface mesh for Three.js (separate from job status).
 
     Rebuilds from STL/VTP if the JSON preview is missing (common after crashes).
@@ -297,7 +345,7 @@ def session_preview():
 
 
 @app.get("/api/session/debug")
-def session_debug():
+def session_debug(session: Session = Depends(get_session)):
     """Human-readable last-run diagnostics for the UI debug panel."""
     sid = session.ensure()
     meta = ws.get(sid)
@@ -346,7 +394,7 @@ def session_debug():
 
 
 @app.get("/api/session/files/{file_key:path}")
-def session_file(file_key: str):
+def session_file(file_key: str, session: Session = Depends(get_session)):
     sid = session.ensure()
     meta = ws.get(sid)
     if file_key in meta.files:
@@ -380,11 +428,23 @@ if WEB_DIR.exists():
     app.mount("/assets", StaticFiles(directory=WEB_DIR / "assets"), name="assets")
 
     @app.get("/")
-    def index() -> HTMLResponse:
-        return HTMLResponse(
+    def index(request: Request) -> HTMLResponse:
+        response = HTMLResponse(
             (WEB_DIR / "index.html").read_text(encoding="utf-8"),
             headers={"Cache-Control": "no-store, max-age=0"},
         )
+        # Per-browser session so concurrent users on a shared deployment
+        # don't clobber each other. Cookie-less API clients keep the
+        # single default session.
+        if not request.cookies.get(SESSION_COOKIE):
+            response.set_cookie(
+                SESSION_COOKIE,
+                secrets.token_hex(16),
+                max_age=30 * 24 * 3600,
+                httponly=True,
+                samesite="lax",
+            )
+        return response
 else:
 
     @app.get("/")
