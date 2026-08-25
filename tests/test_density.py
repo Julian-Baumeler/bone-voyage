@@ -49,6 +49,27 @@ def test_power_law_set():
         assert abs(got - exp) / (abs(exp) + 1e-9) < 1e-9 or abs(got - exp) < 1e-6
 
 
+def test_power_law_set_ndarray():
+    """3D volumes must evaluate element-wise (regression: material mapping crash)."""
+    s = PowerLawSet()
+    s.add(PowerLaw(1, 1, 7), 0)
+    s.add(PowerLaw(6850, 1.49, 8), 200)
+    s.add(PowerLaw(3, 6, 9), 300)
+
+    vol = np.array(
+        [
+            [[-100.0, 0.0], [99.0, 199.0]],
+            [[200.0, 250.0], [300.0, 400.0]],
+        ]
+    )
+    out = s.evaluate(vol)
+    assert isinstance(out, np.ndarray)
+    assert out.shape == vol.shape
+    # spot-check against scalar evaluation
+    for idx in np.ndindex(vol.shape):
+        assert abs(out[idx] - float(s.evaluate(float(vol[idx])))) < 1e-9
+
+
 def test_fit_calibration_mg():
     # two points in mgHA/cm3 → fit in gHA/cm3
     slope, offset = fit_calibration([0, -5], [10_000, 0], unit="mgHA/cm3")

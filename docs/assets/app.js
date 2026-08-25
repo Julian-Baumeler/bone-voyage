@@ -34,14 +34,12 @@ function resolveApiBase() {
   if (typeof window.OPENGEM_API === "string" && window.OPENGEM_API) {
     return window.OPENGEM_API.replace(/\/$/, "");
   }
+  // GitHub Pages only hosts the static UI — compute runs on the local engine.
+  // Everywhere else (localhost, LAN, cloud deploys like Railway) the page is
+  // served by the engine itself, so use same-origin.
   const host = window.location.hostname;
-  const local =
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "" ||
-    host === "[::1]";
-  // Same-origin when FastAPI serves the UI; localhost backend when on Pages.
-  return local ? "" : "http://127.0.0.1:8742";
+  if (/\.github\.io$/i.test(host)) return "http://127.0.0.1:8742";
+  return "";
 }
 
 /** Mutable so Advanced “API URL” can re-point without full reload. */
@@ -1262,6 +1260,23 @@ $("#btn-redetect")?.addEventListener("click", async () => {
 });
 
 wireEngineSetupUi();
+
+// Honest privacy note: when the UI is served by a remote engine (cloud
+// deploy), CT uploads are processed on that server — not on this machine.
+(function updateDeploymentDisclaimer() {
+  const host = window.location.hostname;
+  const isLocal =
+    host === "localhost" || host === "127.0.0.1" || host === "" || host === "[::1]";
+  if (API_BASE || isLocal) return; // local engine flows keep the default text
+  const el = document.querySelector(".disclaimer");
+  if (el) {
+    el.innerHTML =
+      "Research use only. Green paint = <strong>only that region</strong> (grows a few mm in 3D). " +
+      "Paint on 1+ slices if you need more coverage. " +
+      "This is a hosted demo: CTs are uploaded to the server for processing and periodically deleted — " +
+      "<strong>do not upload identifiable patient data</strong>.";
+  }
+})();
 
 probeEngine()
   .then((h) => onEngineOnline(h, { first: true }))

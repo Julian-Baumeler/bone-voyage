@@ -38,6 +38,38 @@ bash scripts/start-engine.sh
 
 Optional: `pip install PyMaxflow` for GraphCut. Override API with `?api=http://host:port`.
 
+## Hosted deployment (Railway / Docker)
+
+The engine also runs fully hosted: the FastAPI server serves the UI and does the
+compute, and each browser gets its own isolated session (cookie-based). Note that
+in this mode CTs **are uploaded to the server** — keep the local-first flow for
+sensitive data.
+
+```bash
+# plain Docker
+docker build -t bone-voyage .
+docker run -p 8742:8742 bone-voyage
+```
+
+On [Railway](https://railway.com): create a project from this repo — `railway.json`
+selects the Dockerfile build, health-checks `/api/health`, and the server binds
+`0.0.0.0:$PORT` automatically. Then click **Generate Domain** on the service
+(or via CLI):
+
+```bash
+railway init   # link/create project
+railway up     # build + deploy
+railway domain # assign a public domain
+```
+
+Environment knobs:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` / `HOST` | `8742` / `127.0.0.1` | Bind address (Docker CMD uses `0.0.0.0:$PORT`) |
+| `OPENGEM_DATA_DIR` | `~/.opengem` | Session storage root (mount a volume here) |
+| `OPENGEM_SESSION_TTL_HOURS` | `0` (keep) | Delete idle sessions after N hours (`24` in Docker) |
+
 ## What it does
 
 1. **Import CT** (NRRD / NIfTI / MHA)

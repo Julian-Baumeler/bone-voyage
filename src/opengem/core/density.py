@@ -61,16 +61,19 @@ class PowerLawSet:
         if not self.laws:
             raise ValueError("No power laws defined")
         scalar = np.isscalar(rho)
-        r = np.atleast_1d(np.asarray(rho, dtype=float))
-        out = np.empty_like(r)
+        r = np.asarray(rho, dtype=float)
+        flat = r.reshape(-1)
         bounds = np.array([b for b, _ in self.laws], dtype=float)
         # For each rho, pick first law with upper_bound > rho (upper_bound map)
-        for i, val in enumerate(r):
-            idx = int(np.searchsorted(bounds, val, side="right"))
-            if idx >= len(self.laws):
-                idx = len(self.laws) - 1
-            out[i] = self.laws[idx][1].evaluate(val)
-        return float(out[0]) if scalar else out
+        idx = np.searchsorted(bounds, flat, side="right")
+        np.clip(idx, 0, len(self.laws) - 1, out=idx)
+        out = np.empty_like(flat)
+        for i, (_, law) in enumerate(self.laws):
+            sel = idx == i
+            if sel.any():
+                out[sel] = law.evaluate(flat[sel])
+        out = out.reshape(r.shape)
+        return float(out) if scalar else out
 
     @classmethod
     def default_bone(cls) -> PowerLawSet:

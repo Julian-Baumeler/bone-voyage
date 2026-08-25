@@ -70,3 +70,29 @@ def test_full_synthetic_pipeline(synthetic_ct_mask):
     text = txt.read_text()
     assert "#BEGIN NODES" in text
     assert "#BEGIN ELEMENTS" in text
+
+
+def test_material_mapping_peel_extend(synthetic_ct_mask):
+    """Production path (do_peel + extends) — regression for ndarray power-law crash."""
+    ct_img, mask_img, _ = synthetic_ct_mask
+    poly = mask_to_surface(
+        mask_img,
+        SurfaceOptions(use_gaussian=True, pad_slices=1, use_polygon_smooth=True),
+    )
+    ug = tetrahedralize(
+        poly,
+        VolumeOptions(cell_size=3.0, quadratic=True, backend="delaunay"),
+    )
+
+    cfg = MatMapConfig()
+    cfg.auto_fit_rho_ct = False
+    cfg.density.slope = 0.001
+    cfg.density.offset = 0.0
+    cfg.density.ash_enabled = False
+    cfg.density.app_enabled = False
+    cfg.do_peel = True
+    cfg.number_of_extends = 2
+
+    result = map_modulus(ug, ct_img, cfg)
+    assert result.stats["n_points"] > 0
+    assert result.stats["E_node_max"] > 0
